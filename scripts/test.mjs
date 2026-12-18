@@ -13,6 +13,19 @@ let state=await (await call('/api/state')).json();assert.equal(state.ready,false
 r=await call('/api/task',{topic:'آزمون ذخیره دائمی',agent:'manager'});assert.equal(r.status,201);state=await(await call('/api/state')).json();assert.equal(state.jobs[0].status,'waiting');assert.equal(state.reports.length,0);
 await call('/api/notes',{zone:'whiteboard',text:'حافظه آزمایشی'});assert.equal((await(await call('/api/state')).json()).notes.whiteboard,'حافظه آزمایشی');
 r=await call('/api/tick',{});assert.equal(r.status,200);assert.equal((await(await call('/api/state')).json()).reports.length,0);
+// A test double exercises the API contract without any real key or paid request.
+const originalFetch=globalThis.fetch;let requests=[];
+globalThis.fetch=async(url,options)=>{requests.push({url,options});return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'پاسخ آزمایشی تست اتصال'}]}]})};
+try{
+ r=await call('/api/config',{provider:'openai',model:'test-model',key:'test-only-key',external:false,auto:false});assert.equal(r.status,200);
+ await call('/api/tick',{});assert.equal(requests.length,0,'Saving a key must not enable paid usage');
+ state=await(await call('/api/state')).json();assert.equal(state.ready,false);assert.equal(state.config.hasKey,true);assert.equal(state.config.external,false);assert.ok(!JSON.stringify(state).includes('test-only-key'));
+ r=await call('/api/config',{provider:'openai',model:'test-model',external:true,auto:false});assert.equal(r.status,200);assert.equal(requests.length,1);
+ assert.equal(requests[0].url,'https://api.openai.com/v1/responses');assert.equal(requests[0].options.headers.Authorization,'Bearer test-only-key');
+ const payload=JSON.parse(requests[0].options.body);assert.equal(payload.model,'test-model');assert.equal(payload.store,false);assert.ok(payload.input.includes('آزمون ذخیره دائمی'));
+ assert.ok(!db.prepare('SELECT value FROM office').get().value.includes('test-only-key'));
+ await call('/api/config',{provider:'openai',model:'test-model',external:false,auto:false,clearKey:true});
+}finally{globalThis.fetch=originalFetch}
 await call('/api/logout',{});assert.equal((await call('/api/state')).status,401);
 assert.equal((await call('/')).status,200);
 console.log('PASS: authentication, session cookie, D1 persistence, task chains, no fabricated AI output, cloud tick, logout, assets');
