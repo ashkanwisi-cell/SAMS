@@ -9,8 +9,8 @@ let cookie='';async function call(path,data){let r=await worker.fetch(new Reques
 assert.equal((await call('/api/state')).status,401);
 assert.equal((await call('/api/login',{password:'incorrect'})).status,401);
 let r=await call('/api/login',{password:env.APP_PASSWORD});assert.equal(r.status,200);cookie=r.headers.get('set-cookie').split(';')[0];assert.match(r.headers.get('set-cookie'),/Secure/);assert.doesNotMatch(r.headers.get('set-cookie'),/Max-Age/);
-let state=await (await call('/api/state')).json();assert.equal(state.ready,false);assert.equal(state.config.external,false);assert.ok(state.agents.some(a=>a.id==='manager'));
-r=await call('/api/task',{topic:'آزمون ذخیره دائمی',agent:'manager'});assert.equal(r.status,201);state=await(await call('/api/state')).json();assert.equal(state.jobs[0].status,'waiting');assert.equal(state.reports.length,0);
+let state=await (await call('/api/state')).json();assert.equal(state.ready,false);assert.equal(state.config.external,false);assert.ok(state.agents.some(a=>a.id==='manager'));assert.equal(state.break.automatic,true);assert.equal(state.agents.filter(a=>a.status==='break').length,3);
+r=await call('/api/task',{topic:'آزمون ذخیره دائمی',agent:'manager'});assert.equal(r.status,201);state=await(await call('/api/state')).json();assert.equal(state.jobs[0].status,'waiting');assert.equal(state.reports.length,0);assert.equal(state.break.active,false);assert.equal(state.agents.filter(a=>a.status==='break').length,0);
 await call('/api/notes',{zone:'whiteboard',text:'حافظه آزمایشی'});assert.equal((await(await call('/api/state')).json()).notes.whiteboard,'حافظه آزمایشی');
 r=await call('/api/tick',{});assert.equal(r.status,200);assert.equal((await(await call('/api/state')).json()).reports.length,0);
 assert.equal((await call('/api/break',{action:'start',minutes:10})).status,200);
