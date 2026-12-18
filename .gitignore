@@ -1,0 +1,9 @@
+node_modules/
+data/
+.env
+.env.*
+!.env.example
+.dev.vars
+.wrangler/
+dist/
+worker/assets.js

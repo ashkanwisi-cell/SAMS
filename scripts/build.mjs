@@ -1,0 +1,11 @@
+import fs from 'node:fs';
+const types={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',webmanifest:'application/manifest+json',png:'image/png',woff2:'font/woff2'};
+let assets={};for(const file of fs.readdirSync('public'))if(fs.statSync('public/'+file).isFile())assets['/'+file]={data:fs.readFileSync('public/'+file).toString('base64'),type:types[file.split('.').at(-1)]||'application/octet-stream'};
+fs.writeFileSync('worker/assets.js','export const assets='+JSON.stringify(assets));
+let logic=fs.readFileSync('worker/logic.js','utf8');if(!logic.startsWith('import'))fs.writeFileSync('worker/logic.js',"import {Buffer} from 'node:buffer';\nimport {agentsSeed} from '../public/agents.js';\n"+logic);
+fs.mkdirSync('dist/server',{recursive:true});fs.mkdirSync('dist/.openai',{recursive:true});
+const strip=s=>s.replace(/^import .*;\r?\n/gm,'').replace(/export (const|async function|function) /g,'$1 ');
+fs.writeFileSync('dist/server/index.js',"import {Buffer} from 'node:buffer';\n"+strip(fs.readFileSync('public/agents.js','utf8'))+'\n'+strip(fs.readFileSync('worker/assets.js','utf8'))+'\n'+strip(fs.readFileSync('worker/logic.js','utf8'))+'\n'+strip(fs.readFileSync('worker/index.js','utf8')));
+fs.copyFileSync('.openai/hosting.json','dist/.openai/hosting.json');
+fs.cpSync('drizzle','dist/drizzle',{recursive:true});
+fs.writeFileSync('dist/server/wrangler.json',JSON.stringify({name:'sams-ashi-office',main:'index.js',compatibility_date:'2026-12-01',compatibility_flags:['nodejs_compat'],d1_databases:[{binding:'DB',database_name:'sams',database_id:'00000000-0000-4000-8000-000000000000'}]}));

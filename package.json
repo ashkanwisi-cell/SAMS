@@ -1,0 +1,1 @@
+{"name":"ashi-agent-office","version":"0.3.0","private":true,"type":"module","scripts":{"start":"node server.mjs","build":"node scripts/build.mjs","test":"node scripts/test.mjs"},"engines":{"node":">=22.13"},"devDependencies":{"esbuild":"^0.28.2","wrangler":"^4.176.0"}}

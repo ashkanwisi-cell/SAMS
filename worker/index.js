@@ -1,0 +1,68 @@
+import {office} from './logic.js';
+import {agentsSeed,profileSeed} from '../public/agents.js';
+import {assets} from './assets.js';
+const response=(status,error)=>Response.json({error},{status,headers:{'Cache-Control':'no-store'}});
+async function hash(value){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(x=>x.toString(16).padStart(2,'0')).join('')}
+function equal(a,b){let n=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)n|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return n===0}
+const initial=()=>({kv:{agents:agentsSeed,profile:profileSeed,config:{provider:'none',model:'',external:false,rpm:3,auto:false}},jobs:[],reports:[]});
+async function run(request,env,background=false){
+ const now=Date.now(),token=crypto.randomUUID();
+ const acquired=await env.DB.prepare('UPDATE office SET lease=?, lease_until=? WHERE id=1 AND lease_until<?').bind(token,now+90000,now).run();
+ if(!acquired.meta.changes)return response(409,'پردازش دیگری فعال است؛ چند لحظه بعد تلاش کنید.');
+ try{
+  const row=await env.DB.prepare('SELECT value,revision FROM office WHERE id=1').first();
+  const store=row.value?JSON.parse(row.value):initial();
+  const result=await office(request,env,store,background);
+  const saved=await env.DB.prepare('UPDATE office SET value=?,revision=revision+1,lease=NULL,lease_until=0 WHERE id=1 AND revision=? AND lease=?').bind(JSON.stringify(store),row.revision,token).run();
+  if(!saved.meta.changes)return response(409,'ذخیره هم‌زمان انجام نشد؛ دوباره تلاش کنید.');
+  return result;
+ }finally{await env.DB.prepare('UPDATE office SET lease=NULL,lease_until=0 WHERE id=1 AND lease=?').bind(token).run()}
+}
+export default {
+ async fetch(request,env,ctx){try{
+  const u=new URL(request.url),p=u.pathname;
+  if(request.method!=='GET'&&request.headers.get('Origin')&&request.headers.get('Origin')!==u.origin)return response(403,'مبدأ نامعتبر');
+  if(p==='/api/tick'){
+   // This endpoint is protected by the owner-only Sites audience, including service access.
+   if(request.method!=='POST')return response(405,'درخواست نامعتبر');
+   return run(request,env,true);
+  }
+  const session=(request.headers.get('Cookie')||'').match(/(?:^|;\s*)sams=([^;]+)/)?.[1];
+  const authenticated=session&&await env.DB.prepare('SELECT id FROM sessions WHERE id=? AND expires>?').bind(await hash(session),Date.now()).first();
+  if(p==='/api/session')return Response.json({setup:false,authenticated:!!authenticated},{headers:{'Cache-Control':'no-store'}});
+  if(p==='/api/login'&&request.method==='POST'){
+   if(!env.APP_PASSWORD)return response(503,'رمز سرور تنظیم نشده است.');
+   const ip=await hash(request.headers.get('CF-Connecting-IP')||'owner');
+   await env.DB.prepare('DELETE FROM attempts WHERE expires<?').bind(Date.now()).run();
+   const at=await env.DB.prepare('SELECT count FROM attempts WHERE id=?').bind(ip).first();
+   if(at?.count>=8)return response(429,'تلاش بیش از حد؛ ده دقیقه بعد امتحان کنید.');
+   const text=await request.text();if(text.length>4096)return response(413,'حجم نامعتبر');
+   const {password}=JSON.parse(text);
+   if(typeof password!=='string'||!equal(await hash(password),await hash(env.APP_PASSWORD))){
+    await env.DB.prepare('INSERT INTO attempts VALUES(?,1,?) ON CONFLICT(id) DO UPDATE SET count=count+1').bind(ip,Date.now()+600000).run();
+    return response(401,'رمز عبور نادرست است.');
+   }
+   const id=crypto.randomUUID()+crypto.randomUUID();
+   await env.DB.batch([env.DB.prepare('DELETE FROM attempts WHERE id=?').bind(ip),env.DB.prepare('DELETE FROM sessions WHERE expires<?').bind(Date.now()),env.DB.prepare('INSERT INTO sessions VALUES(?,?)').bind(await hash(id),Date.now()+12*3600000)]);
+   return Response.json({ok:true},{headers:{'Cache-Control':'no-store','Set-Cookie':`sams=${id}; HttpOnly; Secure; SameSite=Strict; Path=/`}});
+  }
+  if(p.startsWith('/api/')){
+   if(!authenticated)return response(401,'ورود لازم است.');
+   if(p==='/api/logout'){
+    await env.DB.prepare('DELETE FROM sessions WHERE id=?').bind(await hash(session)).run();
+    return Response.json({ok:true},{headers:{'Set-Cookie':'sams=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/'}});
+   }
+   if(request.method==='GET'){
+    const row=await env.DB.prepare('SELECT value FROM office WHERE id=1').first();
+    return office(request,env,row.value?JSON.parse(row.value):initial());
+   }
+   const result=await run(request,env);
+   if(result.ok)ctx.waitUntil(run(new Request(u.origin+'/api/tick',{method:'POST'}),env,true));
+   return result;
+  }
+  const asset=assets[p==='/'?'/index.html':p];if(!asset)return response(404,'مسیر پیدا نشد.');
+  const bytes=Uint8Array.from(atob(asset.data),c=>c.charCodeAt(0));
+  return new Response(bytes,{headers:{'Content-Type':asset.type,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'}});
+ }catch(e){console.error('SAMS request failed',e.name);return response(500,'خطای سرور؛ دوباره تلاش کنید.')}},
+ async scheduled(event,env,ctx){ctx.waitUntil(run(new Request('https://office.invalid/api/tick',{method:'POST'}),env,true))}
+};

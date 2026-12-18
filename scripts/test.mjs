@@ -1,0 +1,18 @@
+import {DatabaseSync} from 'node:sqlite';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+import worker from '../dist/server/index.js';
+const db=new DatabaseSync(':memory:');db.exec(fs.readFileSync('drizzle/0000_office.sql','utf8').replaceAll('--> statement-breakpoint',''));
+const adapter={prepare(sql){let args=[];return {bind(...v){args=v;return this},async first(){return db.prepare(sql).get(...args)},async run(){let r=db.prepare(sql).run(...args);return {meta:{changes:Number(r.changes)}}}}},async batch(items){return Promise.all(items.map(x=>x.run()))}};
+const env={DB:adapter,APP_PASSWORD:crypto.randomUUID(),ENCRYPTION_KEY:Buffer.alloc(32,1).toString('base64')};let pending=[];const ctx={waitUntil(p){pending.push(p)}};
+let cookie='';async function call(path,data){let r=await worker.fetch(new Request('https://office.test'+path,{method:data===undefined?'GET':'POST',headers:{cookie,'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})}),env,ctx);await Promise.all(pending.splice(0));return r}
+assert.equal((await call('/api/state')).status,401);
+assert.equal((await call('/api/login',{password:'incorrect'})).status,401);
+let r=await call('/api/login',{password:env.APP_PASSWORD});assert.equal(r.status,200);cookie=r.headers.get('set-cookie').split(';')[0];assert.match(r.headers.get('set-cookie'),/Secure/);assert.doesNotMatch(r.headers.get('set-cookie'),/Max-Age/);
+let state=await (await call('/api/state')).json();assert.equal(state.ready,false);assert.equal(state.config.external,false);assert.ok(state.agents.some(a=>a.id==='manager'));
+r=await call('/api/task',{topic:'آزمون ذخیره دائمی',agent:'manager'});assert.equal(r.status,201);state=await(await call('/api/state')).json();assert.equal(state.jobs[0].status,'waiting');assert.equal(state.reports.length,0);
+await call('/api/notes',{zone:'whiteboard',text:'حافظه آزمایشی'});assert.equal((await(await call('/api/state')).json()).notes.whiteboard,'حافظه آزمایشی');
+r=await call('/api/tick',{});assert.equal(r.status,200);assert.equal((await(await call('/api/state')).json()).reports.length,0);
+await call('/api/logout',{});assert.equal((await call('/api/state')).status,401);
+assert.equal((await call('/')).status,200);
+console.log('PASS: authentication, session cookie, D1 persistence, task chains, no fabricated AI output, cloud tick, logout, assets');
