@@ -35,6 +35,18 @@ try{
  assert.equal((await call('/api/break',{action:'talk'})).status,200);
  assert.equal((await(await call('/api/state')).json()).break.messages.length,1);
  await call('/api/break',{action:'end'});
+ // Automatic idle chat, cooldown, and interruption by a new task.
+ let savedOffice=JSON.parse(db.prepare('SELECT value FROM office').get().value);
+ savedOffice.jobs.forEach(j=>j.status='cancelled');savedOffice.kv.break.until=0;savedOffice.kv.break.snoozeUntil=0;savedOffice.kv.idleTalkLastAttempt=0;
+ db.prepare('UPDATE office SET value=?').run(JSON.stringify(savedOffice));
+ let autoCalls=0;globalThis.fetch=async()=>{autoCalls++;return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({turns:[{id:state.break.participants[0],text:'گفت‌وگوی خودکار آزمایشی'}]})}]}]})};
+ await call('/api/tick',{});assert.equal(autoCalls,1);await call('/api/tick',{});assert.equal(autoCalls,1,'Cooldown must prevent repeated calls');
+ let beforeInterrupt=JSON.parse(db.prepare('SELECT value FROM office').get().value);assert.equal(beforeInterrupt.kv.break.messages.length,2);beforeInterrupt.kv.idleTalkLastAttempt=0;db.prepare('UPDATE office SET value=?').run(JSON.stringify(beforeInterrupt));
+ let startedResolve;const started=new Promise(r=>startedResolve=r);let interrupted=false;
+ globalThis.fetch=async(url,options)=>{if(JSON.parse(options.body).input.startsWith('یک گفت‌وگوی')){startedResolve();return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>{interrupted=true;reject(new DOMException('Aborted','AbortError'))},{once:true}))}return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'پاسخ مرحلهٔ آزمایشی'}]}]})};
+ const chatInFlight=call('/api/tick',{});await started;
+ assert.equal((await call('/api/task',{topic:'کار جدید برای توقف گفت‌وگو',agent:'manager'})).status,201);
+ await chatInFlight;assert.equal(interrupted,true);assert.equal(JSON.parse(db.prepare('SELECT value FROM office').get().value).kv.break.messages.length,2,'Cancelled conversation must not be published');
  await call('/api/config',{provider:'openai',model:'test-model',external:false,auto:false,clearKey:true});
 }finally{globalThis.fetch=originalFetch}
 await call('/api/logout',{});assert.equal((await call('/api/state')).status,401);

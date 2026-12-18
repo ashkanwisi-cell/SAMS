@@ -5,6 +5,14 @@ const response=(status,error)=>Response.json({error},{status,headers:{'Cache-Con
 async function hash(value){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(x=>x.toString(16).padStart(2,'0')).join('')}
 function equal(a,b){let n=a.length^b.length;for(let i=0;i<Math.max(a.length,b.length);i++)n|=(a.charCodeAt(i)||0)^(b.charCodeAt(i)||0);return n===0}
 const initial=()=>({kv:{agents:agentsSeed,profile:profileSeed,config:{provider:'none',model:'',external:false,rpm:3,auto:false}},jobs:[],reports:[]});
+async function idleConversation(env,store,revision){
+ const controller=new AbortController();let finished=false;
+ const monitor=(async()=>{while(!finished){await new Promise(r=>setTimeout(r,500));if(finished)break;let row=await env.DB.prepare('SELECT revision,lease_until FROM office WHERE id=1').first();if(row.revision!==revision||row.lease_until>Date.now()){controller.abort();break}}})().catch(()=>controller.abort());
+ try{await office(new Request('https://office.invalid/api/tick',{method:'POST'}),{...env,chatSignal:controller.signal},store,'chat');
+ if(!controller.signal.aborted)await env.DB.prepare('UPDATE office SET value=?,revision=revision+1 WHERE id=1 AND revision=? AND lease_until<?').bind(JSON.stringify(store),revision,Date.now()).run();
+ }catch(e){if(!controller.signal.aborted){store.kv.idleTalkError='گفت‌وگوی خودکار ناموفق بود؛ نوبت بعدی پس از پنج دقیقه است.';await env.DB.prepare('UPDATE office SET value=?,revision=revision+1 WHERE id=1 AND revision=? AND lease_until<?').bind(JSON.stringify(store),revision,Date.now()).run()}}
+ finally{finished=true;await monitor}
+}
 async function run(request,env,background=false){
  const now=Date.now(),token=crypto.randomUUID();
  const acquired=await env.DB.prepare('UPDATE office SET lease=?, lease_until=? WHERE id=1 AND lease_until<?').bind(token,now+90000,now).run();
@@ -15,6 +23,7 @@ async function run(request,env,background=false){
   const result=await office(request,env,store,background);
   const saved=await env.DB.prepare('UPDATE office SET value=?,revision=revision+1,lease=NULL,lease_until=0 WHERE id=1 AND revision=? AND lease=?').bind(JSON.stringify(store),row.revision,token).run();
   if(!saved.meta.changes)return response(409,'ذخیره هم‌زمان انجام نشد؛ دوباره تلاش کنید.');
+  if(background&&(await result.clone().json()).autoTalk)await idleConversation(env,store,row.revision+1);
   return result;
  }finally{await env.DB.prepare('UPDATE office SET lease=NULL,lease_until=0 WHERE id=1 AND lease=?').bind(token).run()}
 }
@@ -54,7 +63,7 @@ export default {
    }
    if(request.method==='GET'){
     const row=await env.DB.prepare('SELECT value FROM office WHERE id=1').first();
-    return office(request,env,row.value?JSON.parse(row.value):initial());
+    const result=await office(request,env,row.value?JSON.parse(row.value):initial());if(p==='/api/state'){const data=await result.clone().json();if(data.ready&&data.break?.automatic&&Date.now()>=data.break.nextTalkAt)ctx.waitUntil(run(new Request(u.origin+'/api/tick',{method:'POST'}),env,true))}return result;
    }
    const result=await run(request,env);
    if(result.ok)ctx.waitUntil(run(new Request(u.origin+'/api/tick',{method:'POST'}),env,true));
