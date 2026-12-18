@@ -8,4 +8,4 @@ const strip=s=>s.replace(/^import .*;\r?\n/gm,'').replace(/export (const|async f
 fs.writeFileSync('dist/server/index.js',"import {Buffer} from 'node:buffer';\n"+strip(fs.readFileSync('public/agents.js','utf8'))+'\n'+strip(fs.readFileSync('worker/assets.js','utf8'))+'\n'+strip(fs.readFileSync('worker/logic.js','utf8'))+'\n'+strip(fs.readFileSync('worker/index.js','utf8')));
 fs.copyFileSync('.openai/hosting.json','dist/.openai/hosting.json');
 fs.cpSync('drizzle','dist/drizzle',{recursive:true});
-fs.writeFileSync('dist/server/wrangler.json',JSON.stringify({name:'sams-ashi-office',main:'index.js',compatibility_date:'2026-12-01',compatibility_flags:['nodejs_compat'],d1_databases:[{binding:'DB',database_name:'sams',database_id:'00000000-0000-4000-8000-000000000000'}]}));
+fs.writeFileSync('dist/server/wrangler.json',JSON.stringify({name:'sams-ashi-office',main:'index.js',compatibility_date:'2026-12-01',compatibility_flags:['nodejs_compat','global_fetch_strictly_public'],d1_databases:[{binding:'DB',database_name:'sams',database_id:'00000000-0000-4000-8000-000000000000'}]}));

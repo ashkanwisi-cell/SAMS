@@ -20,6 +20,7 @@ async function run(request,env,background=false){
  try{
   const row=await env.DB.prepare('SELECT value,revision FROM office WHERE id=1').first();
   const store=row.value?JSON.parse(row.value):initial();
+  if(background&&store.kv.config?.external&&store.kv.config?.model&&store.kv.secret&&Date.now()>=(store.kv.nextModelAt||0)&&!(store.kv.break?.until>Date.now())){let job=store.jobs.find(j=>['queued','waiting','running'].includes(j.status));if(job){job.status='running';await env.DB.prepare('UPDATE office SET value=? WHERE id=1 AND revision=? AND lease=?').bind(JSON.stringify(store),row.revision,token).run()}}
   const result=await office(request,env,store,background);
   const saved=await env.DB.prepare('UPDATE office SET value=?,revision=revision+1,lease=NULL,lease_until=0 WHERE id=1 AND revision=? AND lease=?').bind(JSON.stringify(store),row.revision,token).run();
   if(!saved.meta.changes)return response(409,'ذخیره هم‌زمان انجام نشد؛ دوباره تلاش کنید.');
@@ -27,14 +28,23 @@ async function run(request,env,background=false){
   return result;
  }finally{await env.DB.prepare('UPDATE office SET lease=NULL,lease_until=0 WHERE id=1 AND lease=?').bind(token).run()}
 }
+async function queueSnapshot(env){const row=await env.DB.prepare('SELECT value,revision,lease_until FROM office WHERE id=1').first();const store=row.value?JSON.parse(row.value):initial(),c=store.kv.config||{};return {row,store,ready:!!(c.external&&store.kv.secret&&c.model&&['openai','gemini','openrouter','claude'].includes(c.provider)),pending:store.jobs.some(j=>['queued','waiting','running'].includes(j.status))}}
+async function scheduleQueue(env,ctx,budget=20000){
+ const q=await queueSnapshot(env);if(!q.ready||!q.pending||q.row.lease_until>Date.now()||(q.store.kv.break?.until>Date.now()))return;
+ if(!env.SELF_ACCESS_TOKEN||!env.SELF_ORIGIN)return;
+ ctx.waitUntil((async()=>{const delay=Math.min(Math.max(0,budget),Math.max(0,(q.store.kv.nextModelAt||0)-Date.now()));if(delay)await new Promise(r=>setTimeout(r,delay));try{const r=await fetch(env.SELF_ORIGIN+'/api/wake',{method:'POST',headers:{'OAI-Sites-Authorization':'Bearer '+env.SELF_ACCESS_TOKEN},signal:AbortSignal.timeout(3000)});if(!r.ok)throw Error('wake')}catch{console.error('SAMS cloud continuation failed')}})());
+}
+async function processBackground(env,ctx){const started=Date.now();const r=await run(new Request('https://office.invalid/api/tick',{method:'POST'}),env,true);if(r.ok)await scheduleQueue(env,ctx,Math.max(0,24000-(Date.now()-started)));return r}
 export default {
  async fetch(request,env,ctx){try{
   const u=new URL(request.url),p=u.pathname;
   if(request.method!=='GET'&&request.headers.get('Origin')&&request.headers.get('Origin')!==u.origin)return response(403,'مبدأ نامعتبر');
+  if(p==='/api/wake'){if(request.method!=='POST')return response(405,'درخواست نامعتبر');ctx.waitUntil(processBackground(env,ctx));return Response.json({accepted:true},{status:202})}
+  if(p==='/api/runner-check'&&request.method==='POST'){if(!env.SELF_ACCESS_TOKEN||!env.SELF_ORIGIN)return response(503,'ادامهٔ ابری تنظیم نشده است.');const check=await fetch(env.SELF_ORIGIN+'/api/session',{headers:{'OAI-Sites-Authorization':'Bearer '+env.SELF_ACCESS_TOKEN},redirect:'manual',signal:AbortSignal.timeout(5000)});return Response.json({cloudContinuation:check.status===200},{status:check.status===200?200:503})}
   if(p==='/api/tick'){
    // This endpoint is protected by the owner-only Sites audience, including service access.
    if(request.method!=='POST')return response(405,'درخواست نامعتبر');
-   return run(request,env,true);
+   return processBackground(env,ctx);
   }
   const session=(request.headers.get('Cookie')||'').match(/(?:^|;\s*)sams=([^;]+)/)?.[1];
   const authenticated=session&&await env.DB.prepare('SELECT id FROM sessions WHERE id=? AND expires>?').bind(await hash(session),Date.now()).first();
@@ -63,15 +73,15 @@ export default {
    }
    if(request.method==='GET'){
     const row=await env.DB.prepare('SELECT value FROM office WHERE id=1').first();
-    const result=await office(request,env,row.value?JSON.parse(row.value):initial());if(p==='/api/state'){const data=await result.clone().json();if(data.ready&&data.break?.automatic&&Date.now()>=data.break.nextTalkAt)ctx.waitUntil(run(new Request(u.origin+'/api/tick',{method:'POST'}),env,true))}return result;
+    const result=await office(request,env,row.value?JSON.parse(row.value):initial());if(p==='/api/state'){const data=await result.clone().json();if(data.ready&&((data.break?.automatic&&Date.now()>=data.break.nextTalkAt)||data.jobs.some(j=>['queued','waiting'].includes(j.status))))ctx.waitUntil(processBackground(env,ctx))}return result;
    }
    const result=await run(request,env);
-   if(result.ok)ctx.waitUntil(run(new Request(u.origin+'/api/tick',{method:'POST'}),env,true));
+   if(result.ok)ctx.waitUntil(processBackground(env,ctx));
    return result;
   }
   const asset=assets[p==='/'?'/index.html':p];if(!asset)return response(404,'مسیر پیدا نشد.');
   const bytes=Uint8Array.from(atob(asset.data),c=>c.charCodeAt(0));
   return new Response(bytes,{headers:{'Content-Type':asset.type,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY'}});
  }catch(e){console.error('SAMS request failed',e.name);return response(500,'خطای سرور؛ دوباره تلاش کنید.')}},
- async scheduled(event,env,ctx){ctx.waitUntil(run(new Request('https://office.invalid/api/tick',{method:'POST'}),env,true))}
+ async scheduled(event,env,ctx){ctx.waitUntil(processBackground(env,ctx))}
 };
