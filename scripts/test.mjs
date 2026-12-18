@@ -13,6 +13,12 @@ let state=await (await call('/api/state')).json();assert.equal(state.ready,false
 r=await call('/api/task',{topic:'آزمون ذخیره دائمی',agent:'manager'});assert.equal(r.status,201);state=await(await call('/api/state')).json();assert.equal(state.jobs[0].status,'waiting');assert.equal(state.reports.length,0);
 await call('/api/notes',{zone:'whiteboard',text:'حافظه آزمایشی'});assert.equal((await(await call('/api/state')).json()).notes.whiteboard,'حافظه آزمایشی');
 r=await call('/api/tick',{});assert.equal(r.status,200);assert.equal((await(await call('/api/state')).json()).reports.length,0);
+assert.equal((await call('/api/break',{action:'start',minutes:10})).status,200);
+state=await(await call('/api/state')).json();assert.equal(state.break.active,true);assert.equal(state.agents.filter(a=>a.status==='break').length,3);
+assert.equal((await call('/api/break',{action:'talk'})).status,400);
+assert.equal((await(await call('/api/state')).json()).break.messages.length,0);
+assert.equal((await(await call('/api/tick',{})).json()).paused,'break');
+await call('/api/break',{action:'end'});
 // A test double exercises the API contract without any real key or paid request.
 const originalFetch=globalThis.fetch;let requests=[];
 globalThis.fetch=async(url,options)=>{requests.push({url,options});return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'پاسخ آزمایشی تست اتصال'}]}]})};
@@ -24,6 +30,11 @@ try{
  assert.equal(requests[0].url,'https://api.openai.com/v1/responses');assert.equal(requests[0].options.headers.Authorization,'Bearer test-only-key');
  const payload=JSON.parse(requests[0].options.body);assert.equal(payload.model,'test-model');assert.equal(payload.store,false);assert.ok(payload.input.includes('آزمون ذخیره دائمی'));
  assert.ok(!db.prepare('SELECT value FROM office').get().value.includes('test-only-key'));
+ await call('/api/break',{action:'start',minutes:10,topic:'رسپی ساده'});
+ globalThis.fetch=async()=>Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({turns:[{id:state.break.participants[0],text:'پیشنهاد آزمایشی'}]})}]}]});
+ assert.equal((await call('/api/break',{action:'talk'})).status,200);
+ assert.equal((await(await call('/api/state')).json()).break.messages.length,1);
+ await call('/api/break',{action:'end'});
  await call('/api/config',{provider:'openai',model:'test-model',external:false,auto:false,clearKey:true});
 }finally{globalThis.fetch=originalFetch}
 await call('/api/logout',{});assert.equal((await call('/api/state')).status,401);
